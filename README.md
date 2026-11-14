@@ -70,6 +70,7 @@ flowchart TD
 | Setup API mapped | ✅ | `eureka_info`, `scan_results`, `scan_wifi`, `get_app_device_id`, `offer` |
 | Device provisioned to LAN | ✅ | 192.168.1.29 · firmware 3.78.540761 · Chrome/92.0.4515.0 |
 | Cast reachability | ✅ | port 8009 · Default Media Receiver CC1AD845 confirmed |
+| Boot traffic decrypted | ✅ | Second Mini (3.78.540761) via mitmproxy; Assistant uses internal S3 gRPC (findings F19) |
 | **CVE-2021-30563 surface** | 🎯 | Chrome/92 pre-release — patch never shipped to this fw track |
 | **Cast registry MITM** | 🔬 | DNS injection via AdGuard → fake registry → `cast_shell` loads probe |
 | **Magellan (CVE-2018-20346)** | 🔄 | Mfg date 2018-09-05 → SQLite 3.26.0 not patched — re-evaluating |
@@ -216,6 +217,7 @@ work/           scratch: extracted regions, Ghidra projects (not in git)
 2. [`notes/findings.md`](notes/findings.md) — observed evidence with links
 3. [`notes/architecture.md`](notes/architecture.md) — what "replace the agent" means and the three options
 4. [`notes/firmware-plan.md`](notes/firmware-plan.md) — how to get firmware and what to analyze
+5. [`notes/mitm-capture.md`](notes/mitm-capture.md) — capturing the Mini's web traffic with mitmproxy
 
 ---
 
