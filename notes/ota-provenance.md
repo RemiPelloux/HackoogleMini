@@ -1,13 +1,30 @@
 # Firmware provenance checkpoint (issue #2)
 
-Status: candidate OTA reported; archive bytes and signature not independently verified.
+Status: a contributor-supplied copy has passed local archive integrity and embedded-signature checks; vendor trust and device installability remain unverified.
 
 ## Evidence
 
 - [Issue #2](https://github.com/RemiPelloux/HackoogleMini/issues/2) reports an OTA package for board `joplin-b4`, build 540761, and stable channel.
 - [Courk's 2020 Home Mini hardware study](https://courk.cc/running-custom-code-google-home-mini-part1) independently identifies `joplin-b4` as the kernel hardware identifier of the first-generation Home Mini. This supports the reported board match, but does not authenticate the new package.
 - The project's device observations identify the product as `mushroom`. Product and board identifiers are different fields, not necessarily conflicting names.
-- A local retrieval attempt for the reported URL failed at DNS resolution in the execution environment. No archive size, digest, contents or signing result is asserted here.
+- Direct retrieval failed in the execution environment. A contributor subsequently supplied a local copy bearing the exact filename reported in issue #2. The findings below concern that copy only.
+
+## Observed artifact integrity
+
+| Check | Result |
+| --- | --- |
+| File length | 95,990,069 bytes |
+| SHA-256 | `79180a0312bc8e583d5120894a80c20ffef046b83c5a7731d0d960da70572d32` |
+| SHA-1 | `306c410f30d96e6fdc4aa221a027510d17adf9ef` (matches filename suffix) |
+| ZIP integrity | All 9 members passed CRC validation |
+| Internal product | `mushroom` |
+| Internal board | `joplin-b4` |
+| Internal build | `540761` |
+| Internal channel | `stable-channel` |
+| Embedded signature | CMS verification succeeded using the included signer certificate, with external chain validation disabled |
+| Signer certificate SHA-256 | `064efdcf4877205a32fc745763337540e13a1058a2da9829e77e1e41257af68b` (matches embedded OTA certificate) |
+
+The certificate is self-issued by subject/issuer name. No independent trusted vendor certificate was available for comparison. This establishes internal cryptographic consistency, not Google authenticity, device acceptance, or safety to install. The original archive was not modified; its SHA-256 and SHA-1 were unchanged after inspection. No firmware bytes or certificate material are committed.
 
 ## Read-only inventory
 
@@ -19,7 +36,7 @@ python3 scripts/firmware_manifest.py target/<original-archive>.zip --verify
 
 The command reports SHA-256, byte length, filename claims, member inventory, and ZIP integrity as JSON. Supply `--expected-sha256` only when you have an independently trusted digest. `--board` and `--build` compare filename claims, not internal authenticated metadata. `--max-mib` limits the total uncompressed bytes read during CRC verification. Exit status: 0 for no flagged issues, 1 for failed checks, 2 for invalid inputs or unreadable archives.
 
-Neither a matching filename nor a valid CRC proves vendor authenticity, installability, or compatibility. Do not flash a package based on this report. Vendor signature validation and compatibility verification are separate, unresolved steps.
+Neither a matching filename nor a valid CRC proves vendor authenticity, installability, or compatibility. Do not flash a package based on this report. Independent vendor trust validation and compatibility verification are separate, unresolved steps.
 
 ## Compare independently obtained copies
 
