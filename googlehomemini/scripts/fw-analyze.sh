@@ -14,12 +14,18 @@
 # ARMv7 Cortex-A7, little-endian -> --architecture arm for raw regions.
 set -uo pipefail
 dir="$(cd "$(dirname "$0")/.." && pwd)"
-. "$dir/scripts/rea-env.sh"
 
 img="${1:-}"
-[ -n "$img" ] || { echo "usage: $0 target/<firmware-image>" >&2; exit 1; }
+[ -n "$img" ] || { echo "usage: $0 target/<firmware-image-or-ota.zip>" >&2; exit 1; }
 [ -f "$img" ] || { echo "no such file: $img" >&2; exit 1; }
 img="$(cd "$(dirname "$img")" && pwd)/$(basename "$img")"
+
+# OTA ZIPs are containers, not raw disk images. Identify their layout without
+# invoking reverse-engineering tools or extracting vendor firmware.
+if [[ "${img,,}" == *.zip ]] || python3 -c 'import sys, zipfile; sys.exit(not zipfile.is_zipfile(sys.argv[1]))' "$img"; then
+  exec python3 "$dir/scripts/ota_layout.py" "$img" "${@:2}"
+fi
+. "$dir/scripts/rea-env.sh"
 
 ts="$(date +%Y%m%d-%H%M%S)"
 out="$dir/evidence/fw-$ts"
