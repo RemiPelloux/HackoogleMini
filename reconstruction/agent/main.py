@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
-"""Entry point for the Google Home Mini replacement voice agent.
-
-Usage:
-  # from reconstruction/agent/
-  python main.py
-
-  # list Cast devices without starting the loop:
-  python main.py --list-cast
-
-  # test TTS → Cast without wake word:
-  python main.py --say "Bonjour, je suis votre assistant local."
-"""
+"""Run the voice agent with Cast or standard local Linux audio output."""
 import argparse
 import asyncio
 import logging
 import sys
 
 from config import LOG_LEVEL
-import cast_out
-import tts
-from mcp_pool import MCPPool
-from voice_loop import run
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL.upper(), logging.INFO),
@@ -29,9 +14,16 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
+def _cast_speak(text):
+    import cast_out
+    import tts
+    cast_out.play(tts.synthesise(text))
+
+
 async def _main(args: argparse.Namespace) -> int:
     if args.list_cast:
-        devices = cast_out.list_devices()
+        import cast_out
+        devices = await asyncio.to_thread(cast_out.list_devices)
         if not devices:
             print("No Cast devices found on the LAN.")
             return 1
@@ -39,33 +31,44 @@ async def _main(args: argparse.Namespace) -> int:
             print(f"{d['name']:30s} {d['host']}  model={d['model']}")
         return 0
 
-    if args.say:
-        url = tts.synthesise(args.say)
-        print(f"TTS URL: {url}")
-        cast_out.play(url)
-        await asyncio.sleep(10)  # let Cast finish
+    if args.audio_backend == "local":
+        from local_audio import speak
+    else:
+        speak = _cast_speak
+
+    if args.say is not None:
+        await asyncio.to_thread(speak, args.say)
+        if args.audio_backend == "cast":
+            await asyncio.sleep(10)  # Preserve existing Cast one-shot behavior.
         return 0
+
+    from mcp_pool import MCPPool
+    from voice_loop import run
 
     pool = MCPPool()
     await pool.start()
     log.info("MCP pool ready (%d tools)", len(pool.tool_schemas()))
-
-    try:
-        await run(pool)
-    except KeyboardInterrupt:
-        log.info("Stopped.")
+    await run(pool, speak=speak)
     return 0
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Local LLM voice agent via Google Home Mini")
-    ap.add_argument("--list-cast", action="store_true",
-                    help="List Cast devices and exit")
-    ap.add_argument("--say", metavar="TEXT",
-                    help="Synthesise TEXT via TTS and play it, then exit")
+    ap = argparse.ArgumentParser(description="Local LLM voice agent")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--list-cast", action="store_true", help="List Cast devices and exit")
+    group.add_argument("--say", metavar="TEXT", help="Synthesize and play text, then exit")
+    ap.add_argument("--audio-backend", choices=("cast", "local"), default="cast",
+                    help="Cast speaker (default) or ALSA audio output on this Linux host")
     args = ap.parse_args()
-    sys.exit(asyncio.run(_main(args)))
+    try:
+        return asyncio.run(_main(args))
+    except KeyboardInterrupt:
+        log.info("Stopped.")
+        return 130
+    except (RuntimeError, ValueError) as exc:
+        log.error("%s", exc)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
