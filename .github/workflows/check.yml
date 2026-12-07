@@ -19,8 +19,14 @@ jobs:
 
       - name: Python syntax check
         run: |
-          find scripts reconstruction -name "*.py" -exec python3 -m py_compile {} \; && echo "All Python files OK"
+          find scripts reconstruction tests -name "*.py" -exec python3 -m py_compile {} +
+          echo "All Python files OK"
 
       - name: Shell syntax check
         run: |
-          find scripts -name "*.sh" -exec bash -n {} \; && echo "All shell scripts OK"
+          bash -n new-rea.sh
+          find scripts -name "*.sh" -exec bash -c 'for script do bash -n "$script" || exit 1; done' _ {} +
+          echo "All shell scripts OK"
+
+      - name: Offline regression tests
+        run: python3 -m unittest discover -s tests -v
