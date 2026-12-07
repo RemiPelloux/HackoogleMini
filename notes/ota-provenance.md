@@ -21,6 +21,17 @@ The command reports SHA-256, byte length, filename claims, member inventory, and
 
 Neither a matching filename nor a valid CRC proves vendor authenticity, installability, or compatibility. Do not flash a package based on this report. Vendor signature validation and compatibility verification are separate, unresolved steps.
 
+## Compare independently obtained copies
+
+A successful `--verify` report includes SHA-256 for each file member. Contributors can exchange the JSON reports without redistributing the firmware archive.
+
+```sh
+python3 scripts/firmware_manifest.py target/<original-archive>.zip --verify > local-manifest.json
+python3 scripts/firmware_manifest.py target/<original-archive>.zip --compare-report peer-manifest.json
+```
+
+The comparison independently verifies the local archive and reports whether the entire archive digest matches, whether file-member contents match, and the added, removed, changed, and unchanged members. Different ZIP packaging can preserve identical file contents, but is still an archive digest mismatch (exit 1). An external JSON report is a claim and must not be treated as an authenticated vendor signature. Directory entries and ZIP packaging metadata are not included in member-content equality.
+
 ## Offline regression tests
 
 ```sh

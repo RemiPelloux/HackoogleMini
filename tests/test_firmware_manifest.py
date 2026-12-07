@@ -70,6 +70,71 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(report["member_verification"], "failed")
         self.assertTrue(report["issues"])
 
+    def test_member_sha256(self):
+        report = fm.inspect(self.path, verify=True)
+        self.assertEqual(report["entries"][0]["sha256"], hashlib.sha256(b"test firmware data").hexdigest())
+
+    def test_compare_identical(self):
+        report = fm.inspect(self.path, verify=True)
+        comparison = fm.compare_reports(report, report)
+        self.assertTrue(comparison["archive_sha256_matches"])
+        self.assertTrue(comparison["member_contents_match"])
+        self.assertEqual(comparison["unchanged_count"], 1)
+
+    def test_compare_repacked(self):
+        original = fm.inspect(self.path, verify=True)
+        with zipfile.ZipFile(self.path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("image.bin", b"test firmware data")
+        comparison = fm.compare_reports(fm.inspect(self.path, verify=True), original)
+        self.assertFalse(comparison["archive_sha256_matches"])
+        self.assertTrue(comparison["member_contents_match"])
+
+    def test_compare_member_changes(self):
+        with zipfile.ZipFile(self.path, "a") as z:
+            z.writestr("old", b"remove me")
+            z.writestr("unchanged", b"keep me")
+        original = fm.inspect(self.path, verify=True)
+        with zipfile.ZipFile(self.path, "w") as z:
+            z.writestr("image.bin", b"different")
+            z.writestr("new", b"added")
+            z.writestr("unchanged", b"keep me")
+        result = fm.compare_reports(fm.inspect(self.path, verify=True), original)
+        self.assertEqual(result["added"], ["new"])
+        self.assertEqual(result["removed"], ["old"])
+        self.assertEqual(result["changed"], ["image.bin"])
+        self.assertEqual(result["unchanged_count"], 1)
+        self.assertFalse(result["member_contents_match"])
+
+    def test_compare_rejects_unverified_or_malformed(self):
+        verified = fm.inspect(self.path, verify=True)
+        with self.assertRaises(ValueError):
+            fm.compare_reports(verified, fm.inspect(self.path))
+        with self.assertRaises(ValueError):
+            fm.compare_reports(verified, {**verified, "entries": [{"name": "image.bin"}]})
+        with self.assertRaises(ValueError):
+            fm.compare_reports(verified, {**verified, "entries": verified["entries"] * 2})
+
+    def test_corrupt_deflate_stream(self):
+        with zipfile.ZipFile(self.path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("data", b"abc" * 1000)
+        data = bytearray(self.path.read_bytes())
+        data[30 + len("data")] = 0xff  # corrupt the first compressed block
+        self.path.write_bytes(data)
+        report = fm.inspect(self.path, verify=True)
+        self.assertEqual(report["member_verification"], "failed")
+
+    def test_compare_cli(self):
+        reference = self.path.with_suffix(".json")
+        reference.write_text(json.dumps(fm.inspect(self.path, verify=True)))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(fm.main([str(self.path), "--compare-report", str(reference)]), 0)
+        self.assertTrue(json.loads(output.getvalue())["comparison"]["archive_sha256_matches"])
+        with zipfile.ZipFile(self.path, "a") as z:
+            z.writestr("new", b"data")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(fm.main([str(self.path), "--compare-report", str(reference)]), 1)
+        self.assertEqual(json.loads(output.getvalue())["comparison"]["added"], ["new"])
+
     def test_cli_status_and_json(self):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(fm.main([str(self.path), "--verify"]), 0)
