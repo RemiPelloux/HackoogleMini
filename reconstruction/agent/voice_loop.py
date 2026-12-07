@@ -1,126 +1,124 @@
-"""Main voice loop: wake → record → STT → LLM+MCP → TTS → Cast.
-
-Transport-agnostic design: audio_in and audio_out are callbacks so the
-same loop works with any mic source (local device, ESP32, phone) and any
-speaker output (Cast, local speaker, file).
-"""
+"""Voice loop: wake, record, STT, LLM/MCP and an injectable speech output."""
 import asyncio
 import logging
 import queue
+import struct
 import threading
 import time
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-import numpy as np
-import sounddevice as sd
-
-import cast_out
-import llm as llm_mod
-import stt
-import tts
-import wake as wake_mod
 from config import (MAX_RECORD_SEC, MIC_CHUNK, MIC_DEVICE, MIC_SAMPLE_RATE,
                     VAD_SILENCE_SEC)
-from mcp_pool import MCPPool
+
+if TYPE_CHECKING:
+    from mcp_pool import MCPPool
 
 log = logging.getLogger(__name__)
-
-# Simple energy-based VAD threshold (normalised 0–1 scale)
 _VAD_ENERGY = 0.008
 
 
-def _record_until_silence(audio_q: queue.Queue,
-                           stop_event: threading.Event) -> bytes:
-    """Pull chunks from audio_q until silence or max duration. Return PCM bytes."""
-    buf = bytearray()
-    silent_samples = 0
-    silence_limit = int(VAD_SILENCE_SEC * MIC_SAMPLE_RATE)
-    max_samples    = int(MAX_RECORD_SEC  * MIC_SAMPLE_RATE)
-    samples_read   = 0
-
-    while not stop_event.is_set():
+def _offer_audio(audio_q, chunk):
+    """Never block the PortAudio callback; drop stale audio when overloaded."""
+    try:
+        audio_q.put_nowait(chunk)
+    except queue.Full:
         try:
-            chunk = audio_q.get(timeout=0.2)
+            audio_q.get_nowait()
         except queue.Empty:
-            continue
+            pass
+        try:
+            audio_q.put_nowait(chunk)
+        except queue.Full:
+            pass
 
-        buf.extend(chunk)
-        audio = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
-        energy = float(np.sqrt(np.mean(audio ** 2)))
 
-        if energy < _VAD_ENERGY:
-            silent_samples += len(audio)
-        else:
-            silent_samples = 0
-
-        samples_read += len(audio)
-        if silent_samples >= silence_limit or samples_read >= max_samples:
+def _drain_audio(audio_q):
+    # Use public queue operations; don't mutate Queue's internals.
+    for _ in range(audio_q.maxsize):
+        try:
+            audio_q.get_nowait()
+        except queue.Empty:
             break
 
+
+def _record_until_silence(audio_q: queue.Queue, stop_event: threading.Event) -> bytes:
+    """Bound both PCM samples and wall time, even when the microphone stalls."""
+    buf = bytearray()
+    silence_limit = max(1, int(VAD_SILENCE_SEC * MIC_SAMPLE_RATE))
+    max_samples = max(1, int(MAX_RECORD_SEC * MIC_SAMPLE_RATE))
+    deadline = time.monotonic() + MAX_RECORD_SEC
+    silent_samples = 0
+    samples_read = 0
+    while not stop_event.is_set() and samples_read < max_samples:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            chunk = audio_q.get(timeout=min(0.2, remaining))
+        except queue.Empty:
+            continue
+        chunk = chunk[:min(len(chunk) // 2, max_samples - samples_read) * 2]
+        count = len(chunk) // 2
+        if not count:
+            continue
+        buf.extend(chunk)
+        energy_sq = sum(sample * sample for sample, in struct.iter_unpack("<h", chunk)) / count
+        if energy_sq < (_VAD_ENERGY * 32768) ** 2:
+            silent_samples += count
+        else:
+            silent_samples = 0
+        samples_read += count
+        if silent_samples >= silence_limit:
+            break
     return bytes(buf)
 
 
-async def run(pool: MCPPool) -> None:
-    """Run the voice loop forever. Ctrl-C to stop."""
+def _default_speak(text):
+    import cast_out
+    import tts
+    cast_out.play(tts.synthesise(text))
+
+
+async def run(pool: "MCPPool", speak: Callable[[str], None] = _default_speak) -> None:
+    """Run the voice loop. The blocking speech callback owns playback."""
+    import sounddevice as sd
+    import llm as llm_mod
+    import stt
+    import wake as wake_mod
+
     audio_q: queue.Queue = queue.Queue(maxsize=200)
     stop_event = threading.Event()
 
     def mic_callback(indata, frames, time_info, status):
-        if status:
-            log.debug("mic status: %s", status)
-        audio_q.put(bytes(indata))
+        _offer_audio(audio_q, bytes(indata))
 
-    stream_kw = dict(
-        samplerate=MIC_SAMPLE_RATE,
-        channels=1,
-        dtype="int16",
-        blocksize=MIC_CHUNK,
-        callback=mic_callback,
-    )
+    stream_kw = dict(samplerate=MIC_SAMPLE_RATE, channels=1, dtype="int16",
+                     blocksize=MIC_CHUNK, callback=mic_callback)
     if MIC_DEVICE is not None:
         stream_kw["device"] = MIC_DEVICE
 
     log.info("Voice loop started — say the wake word to begin")
-
-    with sd.RawInputStream(**stream_kw):
-        while True:
-            # ── Phase 1: wait for wake word ──────────────────────────────────
-            with audio_q.mutex:
-                audio_q.queue.clear()
-            detected = wake_mod.listen_for_wake(audio_q, stop_event)
-            if not detected:
-                break
-
-            # ── Phase 2: record utterance ────────────────────────────────────
-            log.info("[recording …]")
-            with audio_q.mutex:
-                audio_q.queue.clear()
-            pcm = _record_until_silence(audio_q, stop_event)
-            if len(pcm) < MIC_SAMPLE_RATE // 4:  # less than 0.25 s — skip
-                log.debug("utterance too short, ignored")
-                continue
-
-            # ── Phase 3: STT ─────────────────────────────────────────────────
-            t0 = time.monotonic()
-            text = stt.transcribe(pcm, MIC_SAMPLE_RATE)
-            log.info("[STT %.1fs] %r", time.monotonic() - t0, text)
-            if not text:
-                continue
-
-            # ── Phase 4: LLM + MCP ───────────────────────────────────────────
-            t1 = time.monotonic()
-            reply = await llm_mod.respond(text, pool)
-            log.info("[LLM %.1fs] %r", time.monotonic() - t1, reply)
-            if not reply:
-                continue
-
-            # ── Phase 5: TTS → Cast ──────────────────────────────────────────
-            t2 = time.monotonic()
-            url = tts.synthesise(reply)
-            log.info("[TTS %.1fs] %s", time.monotonic() - t2, url)
-
-            try:
-                cast_out.play(url)
-                log.info("[total %.1fs]", time.monotonic() - t0)
-            except Exception as e:
-                log.error("Cast playback failed: %s", e)
+    try:
+        with sd.RawInputStream(**stream_kw):
+            while not stop_event.is_set():
+                _drain_audio(audio_q)
+                detected = await asyncio.to_thread(wake_mod.listen_for_wake, audio_q, stop_event)
+                if not detected:
+                    break
+                # Keep queued audio following the wake word; clearing here clips speech.
+                try:
+                    pcm = await asyncio.to_thread(_record_until_silence, audio_q, stop_event)
+                    if len(pcm) < 2 * MIC_SAMPLE_RATE // 4:
+                        continue  # 0.25 seconds of 16-bit mono audio
+                    t0 = time.monotonic()
+                    text = await asyncio.to_thread(stt.transcribe, pcm, MIC_SAMPLE_RATE)
+                    if not text:
+                        continue
+                    reply = await llm_mod.respond(text, pool)
+                    if reply:
+                        await asyncio.to_thread(speak, reply)
+                        log.info("Utterance completed in %.1fs", time.monotonic() - t0)
+                except Exception as exc:
+                    log.error("Voice turn failed: %s", exc)
+    finally:
+        stop_event.set()
