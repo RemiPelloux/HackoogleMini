@@ -56,3 +56,16 @@ python3 -m unittest discover -s tests -p test_firmware_manifest.py -v
 ```
 
 Fixtures are synthetic. No vendor binaries or device data are committed.
+
+## Reproducible signature verification
+
+The read-only `scripts/ota_signature.py` requires Python 3 and OpenSSL. Run it on the original archive:
+
+```sh
+python3 scripts/ota_signature.py path/to/archive.zip
+python3 -m unittest discover -s tests -p test_ota_signature.py -v
+```
+
+An independently trusted signer fingerprint can be supplied with `--trusted-cert-sha256`. Without a pin, the tool reports signature integrity but explicitly leaves trust unestablished. A pin mismatch exits with status 1; parsing or signature failures exit with status 2. Do not use the fingerprint extracted from an untrusted package as its own trust anchor.
+
+On the supplied 95,990,069-byte archive, the verifier checked 95,988,688 signed bytes, reproduced the recorded archive and signer digests, and returned `signature_valid: true`, `embedded_certificate_matches: true`, and `trust: not established`. A deliberately incorrect pin returned exit 1. Nine synthetic regression tests passed, including content tampering, mismatched and duplicate certificates, malformed footers, and unsigned archives. Temporary scratch storage is approximately the archive size; the input remains unchanged. This does not establish device installability or vendor authenticity.
