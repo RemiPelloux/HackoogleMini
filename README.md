@@ -71,15 +71,16 @@ flowchart TD
 | Device provisioned to LAN | ✅ | 192.168.1.29 · firmware 3.78.540761 · Chrome/92.0.4515.0 |
 | Cast reachability | ✅ | port 8009 · Default Media Receiver CC1AD845 confirmed |
 | **CVE-2021-30563 surface** | 🎯 | Chrome/92 pre-release — patch never shipped to this fw track |
-| **Cast registry MITM** | 🔬 | DNS injection via AdGuard → fake registry → `cast_shell` loads probe |
-| **Magellan (CVE-2018-20346)** | 🔄 | Mfg date 2018-09-05 → SQLite 3.26.0 not patched — re-evaluating |
+| **TLS interception (emSign leaf)** | ✅ | Revoked eMudhra `EM DV TLS CA - G3B` leaf accepted by `cast_shell`; HTTPS proxied ([notes/jse-via-dmr-mitm.md](notes/jse-via-dmr-mitm.md)) |
+| **JS execution in cast_shell** | ✅ | DMR `app.html` (CC1AD845) swapped for probe → JS ran in renderer (Chrome/92.0.4515.0, armv7l) |
+| **Magellan (CVE-2018-20346)** | ❌ | `openDatabase` undefined in `cast_shell` renderer — WebSQL unavailable (probe 2026-12-30) |
 | Firmware pipeline | ✅ | Verified end-to-end on synthetic image |
 | NAND decode tooling | ✅ | `scripts/nand-decode.py` selftest green |
 | UART / JTAG | ❌ | None on H0A (BGA pads) — NAND-only hardware path |
 | Firmware image | ❌ | Blocking prerequisite for YAFFS2 path |
-| **Shell access** | ⏳ | Active — DNS injection chain ready to execute |
+| **Shell access** | ⏳ | Blocked on V8 n-day — JS execution primitive achieved (2026-12-30) |
 
-**Short version:** Chrome/92 on the Cast receiver is unpatched for CVE-2021-30563. The attack chain is: DNS rewrite on AdGuard → `clients3.google.com` resolves to our MITM server → `cast_shell` fetches and executes our probe page → V8 exploit → shell. NAND + YAFFS2 is the hardware fallback.
+**Short version:** Chrome/92 on the Cast receiver is unpatched for CVE-2021-30563. **Update 2026-12-30:** TLS interception works (a leaf signed by the revoked eMudhra `EM DV TLS CA - G3B` intermediate is accepted by `cast_shell`); receiver URLs live in `baseconfig`, and swapping the Default Media Receiver `app.html` (CC1AD845) for a probe page gives JS execution inside `cast_shell` — see [notes/jse-via-dmr-mitm.md](notes/jse-via-dmr-mitm.md). The remaining step is a Chrome-92 V8 n-day → shell; NAND + YAFFS2 is the hardware fallback.
 
 ---
 

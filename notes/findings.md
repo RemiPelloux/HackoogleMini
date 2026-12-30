@@ -729,3 +729,25 @@ Cast receiver environment. They may expose:
 **Reconnaissance page** — extend `probe.html` to enumerate all `chrome.cast.*` and
 `cast.framework.*` properties and exfil the list. This maps the JS API surface
 available to an arbitrary Cast receiver for further attack surface research.
+
+---
+
+### F28. TLS interception via revoked eMudhra intermediate — JS execution in `cast_shell` (2026-12-30, independent unit, fw 3.78.540761)
+
+- `cast_shell` accepts a leaf signed by the compromised eMudhra `EM DV TLS CA - G3B`
+  intermediate (P-384 scalar 156). Full boot + launch produced no TLS-FAIL; all HTTPS
+  (baseconfig, Omaha, play/log, cloudcast register, …) was transparently proxied.
+- `/cast/v2/receiver` is 404 on `clients3.google.com`; receiver URLs are in
+  `baseconfig.applications[].url` — CC1AD845 points to
+  `https://www.gstatic.com/cast/sdk/default_receiver/1.0/app.html?skin=…`.
+- `LAUNCH CC1AD845` (no reboot needed; baseconfig is re-fetched periodically) makes
+  `cast_shell` fetch that `app.html`; serving `probe.html` there executes JS in the
+  renderer (UA `Chrome/92.0.4515.0 … CrKey/1.56.500000`, `Linux armv7l`).
+- Probe result: `window.openDatabase` is **undefined** → WebSQL unavailable in the
+  `cast_shell` renderer → Magellan (Chain B) not reachable on this path (supersedes
+  the Magellan applicability note for cast_shell).
+- Details, lab scripts and evidence: `notes/jse-via-dmr-mitm.md`,
+  `scripts/cast-mitm-lab/`, `evidence/20261230-cast-shell-js-exec.txt`,
+  `evidence/20261230-cast-shell-probe-posts.jsonl` (serial/MAC redacted).
+- Remaining: Chrome 92 V8 n-day (CVE-2021-30563 / 30632 / 38003) port to armv7;
+  renderer sandbox check.
