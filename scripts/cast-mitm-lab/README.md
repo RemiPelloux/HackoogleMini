@@ -20,6 +20,7 @@ exit. Use only on devices you own.
 | `p384_scalar_key.py` | reconstructs the P-384 intermediate key from its small scalar (stdlib only) |
 | `mitm_server.py` | HTTPS :4443 interception proxy + HTTP :8080; swaps DMR `app.html` for `probe.html`; collects `/probe-log` |
 | `probe.html` | JS probe: UA, WebSQL/SQLite availability, globals; POSTs to `https://www.gstatic.com/probe-log` |
+| `rce-1364-arm32.html` | CVE-2022-1364 renderer RCE probe (OOB → arbitrary R/W → wasm code page → ARM32 shellcode getpid); self-OOM watchdog so the next LAUNCH refetches app.html |
 | `run_cast_mitm.sh` | container entrypoint: ip_forward, iptables redirects, dnsmasq, MITM server, tcpdump, arpspoof, cleanup trap |
 | `launch_dmr.py` | sends Cast LAUNCH for `CC1AD845` (triggers the receiver page fetch) |
 

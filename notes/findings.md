@@ -751,3 +751,25 @@ available to an arbitrary Cast receiver for further attack surface research.
   `evidence/20261230-cast-shell-probe-posts.jsonl` (serial/MAC redacted).
 - Remaining: Chrome 92 V8 n-day (CVE-2021-30563 / 30632 / 38003) port to armv7;
   renderer sandbox check.
+
+---
+
+### F29. Renderer RCE via CVE-2022-1364 — native ARM32 code execution in `cast_shell` (2026-12-31, independent unit, fw 3.78.540761)
+
+- The frozen Chrome/92.0.4515.0 engine has the 2021 V8 n-days **patched** (CVE-2021-30598, 30599,
+  30632 triggers run clean; 38003 needs a ~268 MB string and OOMs in 256 MB RAM) but **CVE-2022-1364**
+  (TheHole leak through `Error.prepareStackTrace` + `Map` size corruption) is **not** backported and works:
+  `oob` = double array with length 1337 → raw heap words.
+- Chain: word helpers on the OOB window (`Float64Array`/`Uint32Array` views, allocation-free) →
+  deterministic heap hit (`d=95,c=90,k=70,j=64`) → `base` → `addrof` via `oa[0]=obj` → arbitrary
+  read/write by pointing `flt.elements` at `target-7` → `WasmInstanceObject` word 16 (offset 64) =
+  `jump_table_start` → slot 0 const-pool word (+8) = wasm func entry → code page is writable →
+  ARM32 shellcode `mov r7,#20; svc 0; bx lr` → call returns renderer PID (575) instead of 42.
+- Delivery notes: `cast_shell` caches the receiver page per URL (renderer crash invalidates it →
+  probe needs a self-OOM watchdog armed at script start); QUIC UDP/443 must be dropped; ambient app
+  URL `app.html?skin=…&google_cast_bg=true` is a second fresh slot; `shaka-player.compiled.js` is a
+  third channel that executed JS in page context.
+- Details/offsets: `notes/renderer-rce-cve-2022-1364.md`; probe:
+  `scripts/cast-mitm-lab/rce-1364-arm32.html`; evidence:
+  `evidence/20261231-cve-2022-1364-renderer-rce.txt`. Next: shellcode `/proc/self/status` probe,
+  then renderer sandbox escape.

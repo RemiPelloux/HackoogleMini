@@ -78,9 +78,9 @@ flowchart TD
 | NAND decode tooling | ✅ | `scripts/nand-decode.py` selftest green |
 | UART / JTAG | ❌ | None on H0A (BGA pads) — NAND-only hardware path |
 | Firmware image | ❌ | Blocking prerequisite for YAFFS2 path |
-| **Shell access** | ⏳ | Blocked on V8 n-day — JS execution primitive achieved (2026-12-30) |
+| **Shell access (renderer RCE)** | ✅ | CVE-2022-1364 → OOB → arbitrary R/W → wasm code page → ARM32 shellcode (`getpid` returned 575); 2021 n-days are patched on this fw ([notes/renderer-rce-cve-2022-1364.md](notes/renderer-rce-cve-2022-1364.md)) |
 
-**Short version:** Chrome/92 on the Cast receiver is unpatched for CVE-2021-30563. **Update 2026-12-30:** TLS interception works (a leaf signed by the revoked eMudhra `EM DV TLS CA - G3B` intermediate is accepted by `cast_shell`); receiver URLs live in `baseconfig`, and swapping the Default Media Receiver `app.html` (CC1AD845) for a probe page gives JS execution inside `cast_shell` — see [notes/jse-via-dmr-mitm.md](notes/jse-via-dmr-mitm.md). The remaining step is a Chrome-92 V8 n-day → shell; NAND + YAFFS2 is the hardware fallback.
+**Short version:** Chrome/92 on the Cast receiver is unpatched for CVE-2021-30563. **Update 2026-12-30:** TLS interception works (a leaf signed by the revoked eMudhra `EM DV TLS CA - G3B` intermediate is accepted by `cast_shell`); receiver URLs live in `baseconfig`, and swapping the Default Media Receiver `app.html` (CC1AD845) for a probe page gives JS execution inside `cast_shell` — see [notes/jse-via-dmr-mitm.md](notes/jse-via-dmr-mitm.md). **Update 2026-12-31:** renderer code execution achieved — the 2021 V8 n-days (CVE-2021-30598/30599/30632) are patched on this firmware, but **CVE-2022-1364** works: TheHole leak → OOB array → arbitrary read/write → wasm code page → ARM32 shellcode (`getpid` proof) — see [notes/renderer-rce-cve-2022-1364.md](notes/renderer-rce-cve-2022-1364.md). Next: renderer sandbox escape; NAND + YAFFS2 is the hardware fallback.
 
 ---
 
