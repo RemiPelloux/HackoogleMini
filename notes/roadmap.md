@@ -37,13 +37,22 @@
 * **Свои демоны/сервисы/прошивка, правка системных файлов, LED (sysfs)** — то же: нужен root/shell.
 * **Полная замена Google Assistant** (свой wake-word, STT, HA-интент) — требует доступа к аудио-пайплайну.
 
-### Что сделать для побега из песочницы
+### Побег из песочницы — что выяснено (2027-01-01/02)
 
-Рендерер сидит под seccomp-bpf (EPERM на файлы/сеть) и uid 1000; простой шеллкод бессилен.
-Дальше — векторы уровня Chromium: Mojo/IPC к browser-процессу (невалидированные хендлы,
-`shared memory` регионов), file-access broker, GPU-интерфейсы, либо уже известные
-sandbox-escape баги для Chrome 92 (обсуждение в `notes/findings.md`, F29).
-После этого — слушать порт аудио-узла и получить полноценного локального ассистента.
+Рендерер сидит под seccomp-bpf (uid 1000, файлы/сеть/exec → EPERM, `mmap2`/`mprotect(RWX)`/`pipe2`/`socketpair`
+разрешены) — простой шеллкод бессилен. Пройдены все публичные пути:
+
+* микрофон через WebRTC — `getUserMedia` → `NotSupportedError` (`notes/sandbox-escape-research.md` §1);
+* CVE-2021-30633 (IndexedDB UAF, браузерный процесс) — нужен сырой mojo (`commit`→`put`) и FileSystemAccess-токен;
+  `window.Mojo` undefined, JS-гейт IDB режет `put()` после `commit()`;
+* CVE-2021-37973 (Portals UAF) — `HTMLPortalElement` выключен;
+* usb/serial/hid и File System Access — за user gesture (и устройств/пикера нет);
+* `cast.__platform__` / `:8008 /v2/ipc` / TLS-порты (8443 device-auth, 8012/10005/10101 Usonia mTLS) —
+  разведаны, привилегированных операций без ключей не дают.
+
+Полный побег = разработка эксплойта под Chrome 92 / arm32 с нуля (недели–месяцы, риск высокий).
+Практические варианты — drop-in плата (§5) либо колонка как TTS/медиа под `panel/` + внешний микрофон.
+Все детали: `notes/sandbox-escape-research.md`, зонды в `scripts/cast-mitm-lab/sandbox-probes/`.
 
 ## 4. Как это встраивается в Home Assistant
 

@@ -773,3 +773,36 @@ available to an arbitrary Cast receiver for further attack surface research.
   `scripts/cast-mitm-lab/rce-1364-arm32.html`; evidence:
   `evidence/20261231-cve-2022-1364-renderer-rce.txt`. Next: shellcode `/proc/self/status` probe,
   then renderer sandbox escape.
+
+---
+
+### F30. Renderer sandbox — full seccomp map + escape-candidate triage (2027-01-01/02, fw 3.78.540761)
+
+- **Microphone is not available via WebRTC**: `permissions.query(microphone)` = granted, `enumerateDevices()` =
+  `audioinput` + `audiooutput`, but `getUserMedia({audio:true})` → `NotSupportedError: Not supported`;
+  `SpeechRecognition` constructor exists but `start()` ends without result. Audio capture is not wired in cast_shell.
+- **Syscall policy (ARM EABI, via shellcode)**: uid/euid/gid/egid = 1000; getpid/gettid ok;
+  `open`/`openat` (`/dev/null`, `/proc/self/exe`, `/proc/self/maps`, `/proc/self/status`) → EPERM; `readlink` → EPERM;
+  `access` → EPERM; `execve`/`socket`/`connect` → EPERM; `memfd_create`/`getrandom` → ENOSYS;
+  `mmap2` ok (returns ~0xb2e3a000), `mprotect(PROT_RWX)` → 0 (W^X not enforced), `pipe2` → 0 (fds 35,40),
+  `socketpair` → 0, `clock_gettime`/`prctl(PR_SET_NAME)` ok.
+- **Candidates for sandbox escape** (P0 2021 in-the-wild list: only two) — both unusable from stock JS here:
+  CVE-2021-30633 (IndexedDB UAF, browser process) needs raw mojo (`commit`→`put` after commit) + FileSystemAccess
+  tokens; CVE-2021-37973 (Portals UAF) needs `HTMLPortalElement` (absent). `window.Mojo` undefined,
+  `Object.keys(chrome)` = [], `navigator.usb/serial/hid` gate `requestDevice` behind a user gesture (SecurityError),
+  `showOpenFilePicker` present but gesture-gated, IDB JS gate confirmed: `put()` after `commit()` →
+  `TransactionInactiveError: The transaction has finished`.
+- **Other surfaces mapped**: `cast.__platform__` (CAF native bridge: `__queryPlatformValueStore__`, `channel`,
+  `display.getHdcpVersion`, `accessibility.*`, `metrics.*`, `canDisplayType`, `queryPlatformValue` →
+  `port-for-web-server` = 8008); message bus `ws://localhost:8008/v2/ipc` opens from the receiver page and
+  accepts CAF-style `{namespace,senderId,data}` sends but never replies (no session handshake); from LAN → 503;
+  TLS ports: 8443 = device-auth cert (`Chromecast ICA 7 (Audio Assist 2)`), 8012/10005/10101 = `Usonia us-east1 ICA`
+  mTLS, 9000/10001 not TLS.
+- **Probe methodology**: after overwriting wasm code the renderer dies after ~3–7 `wf()` calls (tier-up/GC on the
+  mutated code) → keep ≤4 syscalls per page load, retry on death; OOM watchdog at the end of a probe resets the
+  page cache; `STOP` app session + `LAUNCH` forces a fresh `app.html` fetch when the app is already running;
+  API sweeps/allocations before the exploit shift the heap and break the overlap hit — exploit always first.
+- Probes: `scripts/cast-mitm-lab/sandbox-probes/` (probe30…probe55, index in its README).
+- Verdict: full escape = building a Chrome 92 / arm32 sandbox-escape exploit from scratch (weeks–months, high risk);
+  practical alternatives: drop-in PCB (`iMike78/home-mini-v1-drop-in-pcb`) or keep the Mini as TTS/media speaker
+  behind `panel/` with an external microphone for STT.
