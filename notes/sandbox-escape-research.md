@@ -1,0 +1,80 @@
+# Побег из песочницы рендерера — что выяснено (2027-01-01)
+
+Продолжение `renderer-rce-cve-2022-1364.md`: у нас есть RCE в рендерере (`cast_shell`, Chrome/92.0.4515.0,
+armv7, fw 3.78.540761, uid 1000), теперь проверяем, насколько далеко пускает песочница и что можно
+использовать как вектор побега. Всё проверено на живом устройстве; зонды — `scripts/cast-mitm-lab/sandbox-probes/`.
+
+## 1. Микрофон: через WebRTC недоступен
+
+Зонд `probe30.html` (чистый JS, без эксплойта, отдан через MITM как `app.html` ресивера):
+
+| проверка | результат |
+| --- | --- |
+| `navigator.permissions.query({name:"microphone"})` | `granted` |
+| `navigator.mediaDevices.enumerateDevices()` | 2 устройства: `audioinput`, `audiooutput` (без лейблов) |
+| `navigator.mediaDevices.getUserMedia({audio:true})` | **`NotSupportedError: Not supported`** |
+| `AudioContext` / `MediaRecorder` / `AudioWorklet` | конструкторы есть |
+| `SpeechRecognition` (webkitSpeechRecognition) | конструктор есть; `start()` → `onend`, без `onresult`/`onerror` |
+
+Вывод: API-поверхность захвата звука в `cast_shell` объявлена, но аудио-захват в сборке отключён.
+Голосовой ввод («слушать комнату») этим путём не получить — нужен доступ к аудио-сервису устройства.
+
+## 2. Карта seccomp-политики (шеллкод в рендерере, ARM EABI syscall)
+
+| syscall | аргументы | результат |
+| --- | --- | --- |
+| `getpid` 20 / `gettid` 224 | — | 45..575 (pid/gettid рендерера) |
+| `getuid` 24 / `geteuid` 49 / `getgid` 47 / `getegid` 50 | — | **1000** |
+| `open` 5 | `/dev/null`, `/proc/self/maps` | **-1 EPERM** |
+| `openat` 322 | `/dev/null`, `/proc/self/exe`, `/proc/self/maps`, `/proc/self/status` | **-1 EPERM** (файловый доступ запрещён целиком) |
+| `readlink` 85 | `/proc/self/exe` | **-1 EPERM** |
+| `execve` 11 | 0,0,0 | **-1 EPERM** |
+| `socket` 281 / `connect` 283 | 0,0,0 | **-1 EPERM** |
+| `mmap2` 192 | 0, 4096, PROT_RW, MAP_PRIVATE\|ANON, -1, 0 | **адрес `0xb2e3a000`-класса — РАЗРЕШЁН** |
+| `mprotect` 125 | (mmap-адрес, 4096, PROT_RWX) | **0 — РАЗРЕШЁН (W^X не enforced)** |
+| `clock_gettime` 263 | CLOCK_REALTIME | 0, время верное |
+| `prctl` 172 | PR_SET_NAME="spk" | 0 |
+| `memfd_create` 385 | "x" | **-38 ENOSYS** (ядро старое, < 3.17) |
+| `getrandom`, `pipe2`, `access`, `socketpair` | — | не успели (см. §4), тесты готовы в probe38/39/40 |
+
+Итог: это seccomp-bpf «дизайн Chromium-рендерера»: сеть/файлы/exec запрещены (EPERM), память
+выделять/делать исполняемой можно. Т.е. чисто шеллкодовый побег невозможен; векторы побега —
+только через браузерный процесс (Mojo/IPC, `usb`/`serial`/`hid`-брокеры, shared memory) либо
+баги sandbox-escape в Chrome 92.
+
+## 3. Что есть в JS-окружении (скан API, `probe29.html`)
+
+`mediaDevices`(yes, но см. §1), `getDisplayMedia`, `MediaRecorder`, `AudioContext`, `AudioWorklet`,
+`speechSynthesis`, `SpeechRecognition`, `RTCPeerConnection`, `WebSocket`, `Worker`, `ServiceWorker`,
+`indexedDB`, `isSecureContext`, `chrome`, `Notification`, `permissions`, `usb`(fn), `serial`(fn), `hid`(fn),
+`WebGL2`, `BroadcastChannel`, `wakeLock`, `storage.estimate`;
+нет: `bluetooth`, `WebTransport`, `WebAssembly?`, `SharedArrayBuffer`, `openDatabase`.
+Особо интересны `navigator.usb/serial/hid` — это брокерские API Chromium (webpage → browser IPC),
+традиционный вектор для sandbox-escape (CVE вида «Use after free in Mojo / USB» для Chrome 92-100).
+
+## 4. Грабли методики (важно для повторения)
+
+* **После перезаписи wasm-кода рендерер живёт недолго.** После ~3–7 вызовов `wf()` (нашего шеллкода)
+  рендерер умирает (похоже на тир-ап/GC wasm-кода, который мы испортили). Наблюдалось: 4 вызова в
+  probe32 ок, 6 в probe34 ок, 7-й — смерть; в probe37/38/41 смерть на 1–4-м. Надёжность низкая.
+  Тактика: ≤4 syscall'а на загрузку страницы + повторы.
+* **Сброс кэша страниц — само-OOM в конце зонда** (watchdog/`_crash`). После OOM-краха страницы
+  `cast_shell` при следующем LAUNCH перезапрашивает `app.html` (проверено 8+ раз за две загрузки).
+  Если рендерер умер сам (без OOM), кэш часто НЕ сбрасывается → нужна перезагрузка колонки.
+* **Свежие URL:** за загрузку даются 2 свежих `app.html`: `skin=…/chrome/android/castreceiver/receiver.css`
+  (appId 37F83649) и `skin=…/eureka/player/0000/skins/cast/skin.css` (CC1AD845; он же у F3F3F51B).
+  Ключ кэша — полный URL, поэтому после перезагрузки первый запуск каждого из них — «чистый».
+* **Heap-раскладка:** скан API/лишние аллокации ДО эксплойта меняют heap и ломают поиск
+  `overlap` (c4-кандидаты уезжают) — эксплойт всегда первый, скан после него.
+* `shaka-player.compiled.js` и `media_player.js` тоже можно подменять через MITM
+  (`media_player.js` → OOM-скрипт) — каналы инъекции JS; но probe-страница их не запрашивает,
+  а обычные приложения в этом билде их лишний раз не качают.
+
+## 5. Следующие шаги
+
+1. Добить оставшиеся syscall-вызовы (`getrandom`, `pipe2`, `access`, `socketpair`) — готовые зонды.
+2. Проверить `navigator.usb`/`serial`/`hid` на реальное устройство (наличие `Device`/`requestDevice()`,
+   ответ брокера) — если брокер живой, это ближайший путь к IPC-поверхности браузерного процесса.
+3. Поиск/портирование sandbox-escape PoC под Chrome 92.0.4515.x (Mojo UAF-класс: CVE-2021-37973,
+   CVE-2021-38000/38001/38002, CVE-2021-4102 и т.п.) — требует многоэтапной работы с рендерером.
+4. Альтернатива: аппаратный путь (drop-in плата ESP32-S3, см. `roadmap.md` §5).
