@@ -1,0 +1,11 @@
+{
+  "device_host": "192.168.0.129",
+  "public_base": "http://<server-lan-ip>:8095",
+  "tts_lang": "ru",
+  "wiz_ips": [],
+  "ha_url": "http://127.0.0.1:8123",
+  "ha_token": "",
+  "openrouter_key": "",
+  "openrouter_model": "openai/gpt-4o-mini",
+  "bind": "0.0.0.0:8095"
+}

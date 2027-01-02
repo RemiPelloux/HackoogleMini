@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speaker Panel — Google Home Mini</title>
+<style>
+  :root { --bg:#0e1117; --card:#171c26; --line:#2a3140; --text:#e6e9ef; --mut:#8b93a3; --acc:#6ea8fe; --ok:#3ddc97; --bad:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:22px 24px 8px; max-width:1080px; margin:0 auto; }
+  h1 { margin:0; font-size:21px; letter-spacing:.2px; }
+  .sub { color:var(--mut); font-size:13px; margin-top:4px; }
+  main { max-width:1080px; margin:0 auto; padding:10px 24px 60px; display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.8px; color:var(--mut); margin:0 0 12px; font-weight:600; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row + .row { margin-top:10px; }
+  input[type=text], input[type=password], select, textarea {
+    flex:1; min-width:0; background:#0e1320; border:1px solid var(--line); color:var(--text);
+    border-radius:9px; padding:9px 11px; font:inherit; outline:none;
+  }
+  textarea { resize:vertical; min-height:64px; }
+  button { background:#25314a; color:var(--text); border:1px solid #35435f; border-radius:9px; padding:9px 14px; font:inherit; cursor:pointer; }
+  button:hover { background:#2d3b59; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#0a1020; font-weight:600; }
+  button.primary:hover { filter:brightness(1.08); }
+  button.small { padding:6px 10px; font-size:13px; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:99px; background:#1c2536; color:var(--mut); font-size:12px; margin-left:8px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .kv { display:flex; justify-content:space-between; gap:12px; padding:5px 0; border-bottom:1px dashed #232b3a; font-size:14px; }
+  .kv:last-child { border-bottom:0; }
+  .kv span:first-child { color:var(--mut); }
+  .light { display:flex; justify-content:space-between; align-items:center; padding:9px 0; border-bottom:1px dashed #232b3a; }
+  .light:last-child { border-bottom:0; }
+  .switch { position:relative; width:46px; height:26px; background:#2a3347; border-radius:99px; cursor:pointer; transition:.15s; border:1px solid var(--line); }
+  .switch::after { content:""; position:absolute; top:2px; left:2px; width:20px; height:20px; border-radius:50%; background:#8b93a3; transition:.15s; }
+  .switch.on { background:#2b5c46; border-color:#3ddc97; }
+  .switch.on::after { left:22px; background:var(--ok); }
+  .log { margin-top:10px; font-size:13px; color:var(--mut); white-space:pre-wrap; max-height:120px; overflow:auto; }
+  .chat { grid-column:1/-1; }
+  .msgs { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; max-height:340px; overflow:auto; }
+  .msg { padding:9px 12px; border-radius:11px; max-width:88%; white-space:pre-wrap; }
+  .msg.me { align-self:flex-end; background:#1f3350; }
+  .msg.bot { align-self:flex-start; background:#1b2231; border:1px solid var(--line); }
+  .msg.act { align-self:flex-start; background:#18261f; border:1px solid #2b4a3a; color:#9fd7b9; font-size:13px; }
+  .hint { color:var(--mut); font-size:13px; }
+  details summary { cursor:pointer; color:var(--mut); font-size:13px; text-transform:uppercase; letter-spacing:.8px; }
+  .vol { flex:1; accent-color:var(--acc); }
+  footer { max-width:1080px; margin:0 auto; padding:0 24px 30px; color:#5c6474; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Speaker Panel <span id="devname" class="pill">…</span></h1>
+  <div class="sub">Google Home Mini (gen 1) · локальное управление через Cast v2 / WiZ / Home Assistant</div>
+</header>
+
+<main>
+  <section class="card" id="statuscard">
+    <h2>Колонка</h2>
+    <div id="status"><div class="kv"><span>Статус</span><span id="online">проверяю…</span></div></div>
+    <div class="row" style="margin-top:12px">
+      <select id="app"></select>
+      <button class="primary small" onclick="launchApp()">Запустить</button>
+      <button class="small" onclick="stopApp()">Стоп</button>
+    </div>
+    <div class="row">
+      <span class="hint" style="width:56px">Звук</span>
+      <input class="vol" id="vol" type="range" min="0" max="100" value="50" oninput="document.getElementById('volv').textContent=this.value" onchange="setVolume(this.value)">
+      <span id="volv" class="hint">50</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Сказать вслух (TTS)</h2>
+    <div class="row"><textarea id="saytext" placeholder="Привет! Добро пожаловать домой."></textarea></div>
+    <div class="row">
+      <select id="saylang" style="flex:0 0 120px">
+        <option value="ru">Русский</option>
+        <option value="en">English</option>
+      </select>
+      <button class="primary" onclick="say()">Озвучить на колонке</button>
+    </div>
+    <div class="log" id="saylog"></div>
+  </section>
+
+  <section class="card">
+    <h2>WiZ — свет</h2>
+    <div id="wiz" class="hint">загрузка…</div>
+  </section>
+
+  <section class="card">
+    <h2>Home Assistant</h2>
+    <div id="ha" class="hint">…</div>
+  </section>
+
+  <section class="card chat">
+    <h2>Ассистент (OpenRouter + инструменты)</h2>
+    <div class="msgs" id="msgs">
+      <div class="msg bot">Напишите, что сделать: «включи свет в комнате», «скажи на колонку добрый вечер»…</div>
+    </div>
+    <div class="row">
+      <input type="text" id="asktext" placeholder="включи свет…" onkeydown="if(event.key==='Enter')ask()">
+      <button class="primary" onclick="ask()">Спросить</button>
+    </div>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <details>
+      <summary>Настройки</summary>
+      <div class="row" style="margin-top:12px"><input type="password" id="cfg_or" placeholder="OpenRouter API key (sk-or-…)"></div>
+      <div class="row"><input type="text" id="cfg_model" placeholder="модель OpenRouter"></div>
+      <div class="row"><input type="password" id="cfg_ha" placeholder="Home Assistant long-lived token"></div>
+      <div class="row"><input type="text" id="cfg_haurl" placeholder="HA URL"></div>
+      <div class="row"><input type="text" id="cfg_wiz" placeholder="WiZ IP через запятую"></div>
+      <div class="row"><button class="primary small" onclick="saveCfg()">Сохранить</button><span class="hint" id="cfglog"></span></div>
+    </details>
+  </section>
+</main>
+<footer>Исследовательский стенд. Порт 8095 — не выставляйте наружу; настройки в config.json (chmod 600).</footer>
+
+<script>
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  return await r.json();
+}
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    document.getElementById("devname").textContent = s.name || "колонка";
+    const on = document.getElementById("online");
+    on.textContent = s.online ? "онлайн" : "нет ответа"; on.className = s.online ? "ok" : "bad";
+    const apps = (s.apps || []).map(a => a.displayName || a.appId).join(", ") || "ничего не запущено";
+    document.getElementById("status").innerHTML =
+      `<div class="kv"><span>Устройство</span><span>${esc(s.name || "—")}</span></div>` +
+      `<div class="kv"><span>Прошивка</span><span>${esc(s.build || "—")}</span></div>` +
+      `<div class="kv"><span>IP</span><span>${esc(s.ip || "—")}</span></div>` +
+      `<div class="kv"><span>Сейчас</span><span>${esc(apps)}</span></div>` +
+      `<div class="kv"><span>Громкость</span><span>${s.volume == null ? "—" : Math.round(s.volume * 100) + "%"}</span></div>`;
+    if (s.volume != null) { const v = document.getElementById("vol"); v.value = Math.round(s.volume * 100); document.getElementById("volv").textContent = v.value; }
+  } catch (e) { document.getElementById("online").textContent = "ошибка"; }
+}
+
+async function loadCfg() {
+  const c = await api("/api/config");
+  const sel = document.getElementById("app");
+  sel.innerHTML = Object.entries(c.apps || {}).map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("");
+  document.getElementById("cfg_model").value = c.openrouter_model || "";
+  document.getElementById("cfg_haurl").value = c.ha_url || "";
+  document.getElementById("cfg_wiz").value = (c.wiz_ips || []).join(",");
+  document.getElementById("cfg_or").placeholder = c.openrouter_key_set ? "ключ сохранён — введите новый, чтобы заменить" : "OpenRouter API key (sk-or-…)";
+  document.getElementById("cfg_ha").placeholder = c.ha_token_set ? "токен сохранён — введите новый, чтобы заменить" : "Home Assistant long-lived token";
+  if (!c.openrouter_key_set) addMsg("bot", "LLM-ассистент заработает после указания ключа OpenRouter в настройках (внизу).");
+  if (!c.ha_token_set) document.getElementById("ha").textContent = "Токен HA не указан — раздел появится после настройки (внизу в «Настройки»).";
+}
+
+async function saveCfg() {
+  const b = { openrouter_model: document.getElementById("cfg_model").value.trim(), ha_url: document.getElementById("cfg_haurl").value.trim() };
+  const or = document.getElementById("cfg_or").value.trim(); if (or) b.openrouter_key = or;
+  const ha = document.getElementById("cfg_ha").value.trim(); if (ha) b.ha_token = ha;
+  const w = document.getElementById("cfg_wiz").value.split(",").map(x => x.trim()).filter(Boolean); b.wiz_ips = w;
+  const r = await api("/api/config", b);
+  document.getElementById("cfglog").textContent = r.ok ? "сохранено" : ("ошибка: " + (r.error || ""));
+  loadCfg(); refreshWiz(); refreshHa();
+}
+
+async function launchApp() { await api("/api/launch", { app: document.getElementById("app").value }); setTimeout(refreshStatus, 1200); }
+async function stopApp() { await api("/api/stop", {}); setTimeout(refreshStatus, 800); }
+async function setVolume(v) { await api("/api/volume", { level: v / 100 }); }
+
+async function say() {
+  const t = document.getElementById("saytext").value.trim(); if (!t) return;
+  document.getElementById("saylog").textContent = "синтезирую и отправляю на колонку…";
+  try {
+    const r = await api("/api/say", { text: t, lang: document.getElementById("saylang").value });
+    document.getElementById("saylog").textContent = r.error ? ("ошибка: " + r.error) : `отправлено (${r.bytes} байт, ${r.player && r.player.playerState})`;
+  } catch (e) { document.getElementById("saylog").textContent = "ошибка: " + e; }
+}
+
+async function refreshWiz() {
+  const r = await api("/api/wiz");
+  const box = document.getElementById("wiz");
+  const ls = r.lights || [];
+  if (!ls.length) { box.textContent = "WiZ-лампы не указаны — добавьте IP в настройках."; return; }
+  box.innerHTML = ls.map(l => {
+    const on = !!l.state;
+    return `<div class="light"><div><div>${esc(l.ip)}</div><div class="hint">${l.error ? esc(l.error) : ("яркость " + l.dimming + "% · " + l.temp + "K")}</div></div>
+      <div class="switch ${on ? "on" : ""}" onclick="toggleWiz('${esc(l.ip)}', ${on ? "false" : "true"})"></div></div>`;
+  }).join("");
+}
+async function toggleWiz(ip, state) { await api("/api/wiz", { ip, state }); setTimeout(refreshWiz, 400); }
+
+async function refreshHa() {
+  const box = document.getElementById("ha");
+  const r = await api("/api/ha/states");
+  if (r.error) { box.textContent = "HA: " + r.error; return; }
+  const es = r.entities || [];
+  if (!es.length) { box.textContent = "В Home Assistant нет сущностей light/switch."; return; }
+  box.innerHTML = es.map(e => `<div class="light"><div>${esc(e.name)}<div class="hint">${esc(e.entity_id)} · ${esc(e.state)}</div></div>
+    <button class="small" onclick="haToggle('${esc(e.entity_id)}')">переключить</button></div>`).join("");
+}
+async function haToggle(id) { const r = await api("/api/ha/toggle", { entity_id: id }); if (r.error) alert(r.error); setTimeout(refreshHa, 600); }
+
+function addMsg(cls, text) {
+  const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text;
+  const box = document.getElementById("msgs"); box.appendChild(d); box.scrollTop = box.scrollHeight;
+}
+async function ask() {
+  const inp = document.getElementById("asktext"); const t = inp.value.trim(); if (!t) return;
+  inp.value = ""; addMsg("me", t);
+  try {
+    const r = await api("/api/ask", { text: t });
+    if (r.error === "no_key") { addMsg("bot", "Нет ключа OpenRouter — откройте «Настройки» внизу и вставьте ключ."); return; }
+    if (r.error) { addMsg("bot", "Ошибка: " + r.error); return; }
+    for (const a of (r.actions || [])) addMsg("act", "⚙ " + a.tool + " " + JSON.stringify(a.args) + " → " + JSON.stringify(a.result));
+    if (r.answer) addMsg("bot", r.answer);
+    setTimeout(refreshWiz, 500);
+  } catch (e) { addMsg("bot", "Ошибка сети: " + e); }
+}
+
+refreshStatus(); loadCfg(); refreshWiz().catch(() => {}); refreshHa().catch(() => {});
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>
