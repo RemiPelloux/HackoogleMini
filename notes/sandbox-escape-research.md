@@ -132,3 +132,24 @@ CVE-2021-30633 — **слать сырые mojo-сообщения из памя
   Это потенциальная RPC-поверхность к платформенным сервисам cast_shell.
 * Открытые порты устройства (кроме 8008/8009): **8012, 8443 (ECDHE-RSA), 9000, 10001, 10005, 10007, 10101
   (ECDHE-ECDSA)** — TLS/бинарные сервисы, не отвечают на HTTP; назначение пока неизвестно.
+
+## 8. `cast.__platform__`, web-сервер :8008 и TLS-порты (сессия 2027-01-02)
+
+* `cast.__platform__.queryPlatformValue("port-for-web-server")` → **8008**.
+* `__queryPlatformValueStore__.g` — словарь platform values (ключи):
+  `device-capabilities`, `display-size`, `dpad-controls-overlay-disabled`, `enable-hls-sample-aes`,
+  `enabled-for-dev`, `hls-sample-aes-init-segment`, `is-remote-control-mode-enabled`, `managed-mode`,
+  `port-for-web-server`, `receiver-flags`, `visual-punt-on-platform-supported`.
+* Из CAF-кода (`caf_receiver_framework.js`): message bus ресивера — это WebSocket
+  `ws://localhost:8008/v2/ipc`, сообщения `{namespace, senderId, data}`.
+  Из нашей страницы (`probe54`) соединение **открывается** (`p54-open`), отправка `GET_STATUS` в
+  `urn:x-cast:com.google.cast.media` проходит без ошибок, но входящих `onmessage` за 5 с не приходит.
+* С LAN: `GET /v2/ipc` (Upgrade: websocket) → `HTTP/1.1 503 Service Unavailable` — извне апгрейд не дают.
+* TLS-порты (сертификаты):
+  * **8443** — device-cert `CN=LXZ37V FA8FCA8F7900`, issuer `Chromecast ICA 7 (Audio Assist 2)` —
+    классический Chromecast device-auth канал;
+  * **8012 / 10005 / 10101** — `CN=6AC2E0B6…` от `Usonia us-east1 ICA` (внутренний PKI Google для
+    Cast/Home) — закрытые mTLS-каналы прод-сервисов;
+  * 9000/10001 — не TLS, молчат.
+* Лайфхак доставки: если приложение уже запущено (страница не перезагружается) — **STOP сессии + LAUNCH**
+  даёт свежий fetch `app.html`.
