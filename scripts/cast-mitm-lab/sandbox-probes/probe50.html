@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Cast Receiver</title></head><body><pre id="out">loading</pre>
+<script>
+(function () {
+  var EP = "https://www.gstatic.com/probe-log";
+  function post(data) {
+    var body; try { body = JSON.stringify(data); } catch (e) { return; }
+    try { var x = new XMLHttpRequest(); x.open("POST", EP, false); x.setRequestHeader("Content-Type", "text/plain"); x.send(body); } catch (e) {}
+  }
+  post({type: "p50-start", ts: Date.now()});
+  function _crash() { try { var s = '"'.repeat(0x800000); var a = []; for (var i = 0; i < 40; i++) a[i] = s; a[41] = s; JSON.stringify([a, a, a]); } catch (e) {} }
+  post({type: "p50-have", commit: typeof IDBTransaction !== "undefined" && typeof IDBTransaction.prototype.commit});
+  var dbp = indexedDB.open("p50db", 1);
+  dbp.onupgradeneeded = function (ev) { var db = ev.target.result; db.createObjectStore("s1", {keyPath: "id"}); };
+  dbp.onerror = function (ev) { post({type: "p50-openerr", e: String(ev && ev.target && ev.target.error)}); };
+  dbp.onsuccess = function (ev) {
+    var db = ev.target.result;
+    post({type: "p50-opened", db: db.name + ":" + db.version});
+    try {
+      var tx = db.transaction(["s1"], "readwrite");
+      var st = tx.objectStore("s1");
+      var r0 = st.put({id: "a", v: 1});
+      tx.commit();
+      post({type: "p50-commit", done: true, txState: tx });
+      var r1 = null, err1 = null;
+      try { r1 = st.put({id: "b", v: 2}); } catch (e) { err1 = (e && e.name) + ": " + (e && e.message); }
+      post({type: "p50-put-after-commit", ok: !!r1, err: err1});
+      // also try tx.abort() after commit
+      var aerr = null;
+      try { tx.abort(); } catch (e) { aerr = (e && e.name) + ": " + (e && e.message); }
+      post({type: "p50-abort-after-commit", err: aerr});
+    } catch (e) { post({type: "p50-throw", err: String(e && e.stack || e)}); }
+  };
+  setTimeout(function () { post({type: "p50-done"}); post({type: "p50-crashing"}); setTimeout(_crash, 200); }, 2500);
+})();
+</script></body></html>

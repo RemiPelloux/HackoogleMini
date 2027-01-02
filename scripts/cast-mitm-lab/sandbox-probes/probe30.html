@@ -1,0 +1,114 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Cast Receiver</title></head>
+<body style="background:#000;color:#fff;font-family:monospace;padding:20px">
+<pre id="out">loading</pre>
+<script>
+(function () {
+  var EP = "https://www.gstatic.com/probe-log";
+  function post(data) {
+    var body;
+    try { body = JSON.stringify(data); } catch (e) { return; }
+    try {
+      var x = new XMLHttpRequest();
+      x.open("POST", EP, false);
+      x.setRequestHeader("Content-Type", "text/plain");
+      x.send(body);
+    } catch (e) {}
+  }
+  post({type: "p30-start", ts: Date.now()});
+  var ended = false;
+  function finish() {
+    if (ended) return; ended = true;
+    post({type: "p30-done"});
+  }
+  setTimeout(finish, 15000);
+
+  post({type: "p30-caps", md: !!navigator.mediaDevices,
+        gum: typeof (navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+        rec: typeof window.SpeechRecognition || typeof window.webkitSpeechRecognition,
+        ac: typeof (window.AudioContext || window.webkitAudioContext),
+        mr: typeof window.MediaRecorder,
+        perms: !!navigator.permissions, secure: window.isSecureContext,
+        origin: location.origin, proto: location.protocol, href: String(location.href).slice(0, 120)});
+
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      navigator.permissions.query({name: "microphone"}).then(function (st) {
+        post({type: "p30-perm-mic", state: st.state});
+      }).catch(function (e) { post({type: "p30-perm-err", name: e && e.name, msg: e && e.message}); });
+    } catch (e) { post({type: "p30-perm-throw", err: String(e)}); }
+  }
+
+  if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    navigator.mediaDevices.enumerateDevices().then(function (ds) {
+      var arr = [];
+      for (var i = 0; i < ds.length && i < 12; i++) arr.push(ds[i].kind + "|" + (ds[i].label || "") + "|" + String(ds[i].deviceId || "").slice(0, 10));
+      post({type: "p30-devices", n: ds.length, arr: arr});
+    }).catch(function (e) { post({type: "p30-devices-err", name: e && e.name, msg: e && e.message}); });
+  }
+
+  // SpeechRecognition attempt
+  try {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SR) {
+      var sr = new SR();
+      sr.lang = "ru-RU";
+      sr.continuous = false;
+      sr.interimResults = false;
+      sr.onresult = function (ev) { post({type: "p30-sr-result", t: ev.results[0][0].transcript}); };
+      sr.onerror = function (ev) { post({type: "p30-sr-error", error: ev.error, msg: ev.message}); };
+      sr.onend = function () { post({type: "p30-sr-end"}); };
+      sr.start();
+      setTimeout(function () { try { sr.stop(); } catch (e) {} }, 5000);
+    } else { post({type: "p30-sr-none"}); }
+  } catch (e) { post({type: "p30-sr-throw", err: String(e)}); }
+
+  // getUserMedia attempt
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    navigator.mediaDevices.getUserMedia({audio: true}).then(function (stream) {
+      var tr = stream.getAudioTracks()[0];
+      post({type: "p30-gum-ok", label: tr && tr.label, state: tr && tr.readyState,
+            settings: (tr && tr.getSettings) ? tr.getSettings() : null,
+            constraints: (tr && tr.getConstraints) ? tr.getConstraints() : null});
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        var ctx = new AC();
+        var src = ctx.createMediaStreamSource(stream);
+        var an = ctx.createAnalyser(); an.fftSize = 2048;
+        src.connect(an);
+        var fbuf = new Float32Array(an.fftSize);
+        var rms = [], nn = 0;
+        var iv = setInterval(function () {
+          an.getFloatTimeDomainData(fbuf);
+          var sum = 0; for (var i = 0; i < fbuf.length; i++) sum += fbuf[i] * fbuf[i];
+          rms.push(Math.round(Math.sqrt(sum / fbuf.length) * 100000) / 100000);
+          if (++nn >= 12) {
+            clearInterval(iv);
+            post({type: "p30-mic-rms", rms: rms, state: ctx.state, sr: ctx.sampleRate});
+            try { ctx.close(); } catch (e) {}
+            // also try MediaRecorder 1 sec
+            try {
+              if (window.MediaRecorder) {
+                var mr = new MediaRecorder(stream, {mimeType: "audio/webm"});
+                var chunks = [];
+                mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) chunks.push(ev.data); };
+                mr.onstop = function () {
+                  var sz = 0; for (var i = 0; i < chunks.length; i++) sz += chunks[i].size;
+                  post({type: "p30-mr-done", chunks: chunks.length, bytes: sz});
+                  finish();
+                };
+                mr.start();
+                setTimeout(function () { try { mr.stop(); } catch (e) {} }, 1000);
+                setTimeout(function () { post({type: "p30-mr-timeout"}); finish(); }, 3000);
+              } else finish();
+            } catch (e) { post({type: "p30-mr-err", err: String(e)}); finish(); }
+          }
+        }, 200);
+      } catch (e) { post({type: "p30-audctx-err", err: String(e && e.stack || e)}); finish(); }
+    }).catch(function (e) { post({type: "p30-gum-err", name: e && e.name, msg: e && e.message}); finish(); });
+  } else {
+    post({type: "p30-no-gum"});
+    finish();
+  }
+})();
+</script></body></html>

@@ -17,6 +17,22 @@
 
 </div>
 
+> [!NOTE]
+> **Fork `IlyaYuu/HackoogleMini` — working results added to the upstream research:**
+> JS execution in `cast_shell` via MITM (eMudhra leaf) → **renderer RCE via CVE-2022-1364**
+> (TheHole leak → OOB array → arbitrary R/W → wasm code page → ARM32 shellcode, `getpid` proof),
+> renderer sandbox characterisation: seccomp map (`open/openat/readlink/access/execve/socket/connect` → EPERM,
+> `mmap2`+`mprotect(RWX)`+`pipe2`+`socketpair` allowed, uid 1000), microphone via WebRTC → `NotSupportedError`,
+> and a **sandbox-escape research** (CVE-2021-30633 / CVE-2021-37973 candidates, MojoJS/Portals/usb/serial/hid/
+> IDB gates, `cast.__platform__`, `:8008 /v2/ipc`, Cast TLS ports) — `notes/sandbox-escape-research.md`.
+> Plus a local web control panel (`panel/` — device status, Cast apps, volume, TTS to the speaker,
+> WiZ lights, Home Assistant REST, OpenRouter LLM with tools).
+> Docs: `notes/jse-via-dmr-mitm.md`, `notes/renderer-rce-cve-2022-1364.md`, `notes/sandbox-escape-research.md`,
+> `notes/roadmap.md`, `panel/README.md`, probes in `scripts/cast-mitm-lab/sandbox-probes/`.
+> Upstream PR: RemiPelloux/HackoogleMini#10.
+
+---
+
 ---
 
 **Software-only research project** to gain shell access to a Google Home Mini gen 1 (H0A) and replace its Google Assistant agent with a local LLM that can call arbitrary [MCP](https://modelcontextprotocol.io/) servers — zero hardware modifications. The device runs Chrome/92.0.4515.0 (a pre-release Chromium build that never received the [CVE-2021-30563](https://nvd.nist.gov/vuln/detail/CVE-2021-30563) V8 patch), making the Cast receiver a live exploit surface reachable via Cast registry DNS MITM. Toolchain: [REA](https://github.com/morluto/rea), Ghidra 12 headless, Python BLE/Cast scripts, Claude Code.
@@ -71,15 +87,18 @@ flowchart TD
 | Device provisioned to LAN | ✅ | 192.168.1.29 · firmware 3.78.540761 · Chrome/92.0.4515.0 |
 | Cast reachability | ✅ | port 8009 · Default Media Receiver CC1AD845 confirmed |
 | **CVE-2021-30563 surface** | 🎯 | Chrome/92 pre-release — patch never shipped to this fw track |
-| **Cast registry MITM** | 🔬 | DNS injection via AdGuard → fake registry → `cast_shell` loads probe |
-| **Magellan (CVE-2018-20346)** | 🔄 | Mfg date 2018-09-05 → SQLite 3.26.0 not patched — re-evaluating |
+| **TLS interception (emSign leaf)** | ✅ | Revoked eMudhra `EM DV TLS CA - G3B` leaf accepted by `cast_shell`; HTTPS proxied ([notes/jse-via-dmr-mitm.md](notes/jse-via-dmr-mitm.md)) |
+| **JS execution in cast_shell** | ✅ | DMR `app.html` (CC1AD845) swapped for probe → JS ran in renderer (Chrome/92.0.4515.0, armv7l) |
+| **Magellan (CVE-2018-20346)** | ❌ | `openDatabase` undefined in `cast_shell` renderer — WebSQL unavailable (probe 2026-12-30) |
 | Firmware pipeline | ✅ | Verified end-to-end on synthetic image |
 | NAND decode tooling | ✅ | `scripts/nand-decode.py` selftest green |
 | UART / JTAG | ❌ | None on H0A (BGA pads) — NAND-only hardware path |
 | Firmware image | ❌ | Blocking prerequisite for YAFFS2 path |
-| **Shell access** | ⏳ | Active — DNS injection chain ready to execute |
+| **Shell access (renderer RCE)** | ✅ | CVE-2022-1364 → OOB → arbitrary R/W → wasm code page → ARM32 shellcode (`getpid` returned 575); 2021 n-days are patched on this fw ([notes/renderer-rce-cve-2022-1364.md](notes/renderer-rce-cve-2022-1364.md)) |
+| **Web panel** | ✅ | `panel/` — local UI + API: status, Cast apps, volume, TTS, WiZ, HA, OpenRouter tools |
+| **Sandbox escape (renderer → browser)** | ❌ | researched: seccomp map, `getUserMedia` → `NotSupportedError`, 2021 escape CVEs (30633/37973) not triggerable without MojoJS/Portals, usb/serial/hid + File System Access gesture-gated, `cast.__platform__` / `:8008 /v2/ipc` / Cast TLS ports mapped — see [notes/sandbox-escape-research.md](notes/sandbox-escape-research.md) |
 
-**Short version:** Chrome/92 on the Cast receiver is unpatched for CVE-2021-30563. The attack chain is: DNS rewrite on AdGuard → `clients3.google.com` resolves to our MITM server → `cast_shell` fetches and executes our probe page → V8 exploit → shell. NAND + YAFFS2 is the hardware fallback.
+**Short version:** Chrome/92 on the Cast receiver is unpatched for CVE-2021-30563. **Update 2026-12-30:** TLS interception works (a leaf signed by the revoked eMudhra `EM DV TLS CA - G3B` intermediate is accepted by `cast_shell`); receiver URLs live in `baseconfig`, and swapping the Default Media Receiver `app.html` (CC1AD845) for a probe page gives JS execution inside `cast_shell` — see [notes/jse-via-dmr-mitm.md](notes/jse-via-dmr-mitm.md). **Update 2026-12-31:** renderer code execution achieved — the 2021 V8 n-days (CVE-2021-30598/30599/30632) are patched on this firmware, but **CVE-2022-1364** works: TheHole leak → OOB array → arbitrary read/write → wasm code page → ARM32 shellcode (`getpid` proof) — see [notes/renderer-rce-cve-2022-1364.md](notes/renderer-rce-cve-2022-1364.md). Next: renderer sandbox escape; NAND + YAFFS2 is the hardware fallback.
 
 ---
 

@@ -1,0 +1,76 @@
+# 2026-12-30 — JS execution inside cast_shell (Google Home Mini gen1, fw 3.78.540761)
+# Owned device on a home LAN. Logs come from scripts/cast-mitm-lab (see notes/jse-via-dmr-mitm.md).
+# Device serial, MAC and the baseconfig "ln" hash are redacted.
+
+## Device
+GET http://<mini-ip>:8008/setup/eureka_info?options=detail
+  model_name: "Google Home Mini"
+  cast_build_revision: "3.78.540761"   build_version: "540761"
+  release_track: "stable-channel"      has_update: false
+baseconfig query / /log payload: p=mushroom
+Chrome version reported by the renderer probe:
+  Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/92.0.4515.0 Safari/537.36 CrKey/1.56.500000 DeviceType/SmartSpeaker
+
+## TLS: emSign leaf accepted
+No TLS-FAIL entries for the whole run. logs/tls_errors.log only contains idle keep-alive
+resets (RESET lines), e.g.:
+  [20:11:06] RESET 192.168.0.129:40724
+  ...
+Leaf verified locally against the shipped root:
+  openssl s_client -connect 127.0.0.1:4443 -servername clients3.google.com -CAfile anchor.pem
+  -> Verify return code: 0 (ok)   TLSv1.3  TLS_AES_256_GCM_SHA384
+Leaf chain: leaf(CN=clients3.google.com, SAN includes clients3/www.gstatic/connectivitycheck/tools/
+  *.google.com/*.googleapis.com/*.gstatic.com/...) <- EM DV TLS CA - G3B (scalar 156) <- emSign Root TLS CA - G3
+  <- emSign ECC Root CA - G3
+
+## Boot-time requests captured via the interception (first stack build, after a power cycle at ~20:08 UTC)
+[20:08:05] GET  192.168.0.129 /generate_204                 (HTTP :80 redirect -> 204)
+[20:08:12] GET  192.168.0.129 /generate_204
+[20:08:15] POST 192.168.0.129 /service/update2/json          (tools.google.com Omaha, version 540761, board joplin-b4)
+[20:08:15] GET  192.168.0.129 /cast/chromecast/device/baseconfig?m=Google+Home+Mini&M=Google+Inc.&p=mushroom&
+                 b=3.78.540761&c=wifi&r=stable-channel&pt=1&ln=<redacted>&d=<redacted>&at=1
+[20:08:15] POST 192.168.0.129 /c2dm/register3               (android.clients.google.com, app=com.google.android.gms)
+[20:08:19] POST 192.168.0.129 /log                          (play.googleapis.com, clearcut protobuf; contains
+                 "Google Home Mini", "mushroom", "3.78.540761", fingerprint "fopo_release_2026_w10_RC05")
+
+## Working proxy run (all HTTPS from the device transparently proxied except DMR app.html)
+logs/proxy.log:
+2026-12-30T20:10:40.403066 GET  https://clients3.google.com/cast/chromecast/device/baseconfig?p=mushroom 200 2950813
+2026-12-30T20:11:05.178507 GET  https://clients3.google.com/cast/chromecast/device/baseconfig?m=Google+Home+Mini&...&d=<redacted>&at=1 200 653751
+2026-12-30T20:11:06.029223 POST https://clients3.google.com/cast/cloudcast/device/register?rt=b 403 5
+2026-12-30T20:11:06.258367 POST https://clients3.google.com/cast/orchestration/googleoauthtoken?rt=b 200 347
+2026-12-30T20:11:13.848652 POST https://gcm-http.googleapis.com/c2dm/register3 301 25
+2026-12-30T20:11:15.808555 POST https://android.clients.google.com/c2dm/register3 301 25
+2026-12-30T20:12:00.419391 POST https://clients3.google.com/cast/cloudcast/device/register?rt=b 403 5
+
+logs/mitm.log (after `launch_app("CC1AD845")` via pychromecast):
+[20:11:04] GET 192.168.0.129 host=clients3.google.com /cast/chromecast/device/baseconfig?m=Google+Home+Mini&M=Google+Inc.&p=mushroom&b=3.78.540761&c=wifi&r=stable-channel&pt=1&ln=<redacted>...
+[20:11:13] GET 192.168.0.129 host=connectivitycheck.gstatic.com /generate_204
+[20:11:18] GET 192.168.0.129 host=www.gstatic.com /cast/sdk/default_receiver/1.0/app.html?skin=https://www.gstatic.com/eureka/player/0000/skins/cast/skin.css
+[20:11:18]   -> PROBE SERVED (www.gstatic.com)
+[20:11:20] PROBE-LOG 192.168.0.129 www.gstatic.com :: {"type":"probe","ts":"2026-12-30T20:11:20.628Z",
+  "ua":"Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/92.0.4515.0 Safari/537.36 CrKey/1.56.500000 DeviceType/SmartSpeaker",
+  "appVersion":"5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/92.0.4515.0 Safari/537.36 CrKey/1.56.500000 DeviceType/SmartSpeaker",
+  "platform":"Linux armv7l","language":"en-US",
+  "href":"https://www.gstatic.com/cast/sdk/default_receiver/1.0/app.html?skin=https://www.gstatic.com/eureka/player/0000/skins/cast/skin.css",
+  "origin":"https://www.gstatic.com","websql":false,"fetch":true,"chromeKeys":[],"castKeys":null,"globals":[...]}
+[20:11:20] PROBE-LOG 192.168.0.129 www.gstatic.com :: {"type":"websql-none"}
+
+## baseconfig content (fetched directly from clients3.google.com with the device's query)
+top-level keys: ['taxonomy_settings', 'capabilities', 'preload_configuration', 'configuration',
+  'experiment_ids', 'remote_control_app_config', 'enabled_app_ids', 'app_tags', 'applications']
+len(applications) = 68
+CC1AD845 entry:
+  {"resolution_height": 0, "uses_ipc": true, "background_mode_enabled": true,
+   "display_name": "Default Media Receiver", "app_id": "CC1AD845",
+   "url": "https://www.gstatic.com/cast/sdk/default_receiver/1.0/app.html?skin=https://www.gstatic.com/eureka/player/0000/skins/cast/skin.css"}
+
+## Endpoint correction
+GET https://clients3.google.com/cast/v2/receiver?appId=CC1AD845
+  -> HTTP 404 (Google error page) — this endpoint does not exist on clients3.google.com.
+The receiver URLs are in baseconfig.applications[].url.
+
+## Notes
+- While the MITM ran, the device kept working on the LAN (all HTTPS calls transparently proxied).
+- After stopping the lab (docker stop; cleanup trap removed ARP/iptables rules), the device
+  answered /setup/eureka_info again with no action needed.

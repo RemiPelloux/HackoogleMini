@@ -729,3 +729,80 @@ Cast receiver environment. They may expose:
 **Reconnaissance page** — extend `probe.html` to enumerate all `chrome.cast.*` and
 `cast.framework.*` properties and exfil the list. This maps the JS API surface
 available to an arbitrary Cast receiver for further attack surface research.
+
+---
+
+### F28. TLS interception via revoked eMudhra intermediate — JS execution in `cast_shell` (2026-12-30, independent unit, fw 3.78.540761)
+
+- `cast_shell` accepts a leaf signed by the compromised eMudhra `EM DV TLS CA - G3B`
+  intermediate (P-384 scalar 156). Full boot + launch produced no TLS-FAIL; all HTTPS
+  (baseconfig, Omaha, play/log, cloudcast register, …) was transparently proxied.
+- `/cast/v2/receiver` is 404 on `clients3.google.com`; receiver URLs are in
+  `baseconfig.applications[].url` — CC1AD845 points to
+  `https://www.gstatic.com/cast/sdk/default_receiver/1.0/app.html?skin=…`.
+- `LAUNCH CC1AD845` (no reboot needed; baseconfig is re-fetched periodically) makes
+  `cast_shell` fetch that `app.html`; serving `probe.html` there executes JS in the
+  renderer (UA `Chrome/92.0.4515.0 … CrKey/1.56.500000`, `Linux armv7l`).
+- Probe result: `window.openDatabase` is **undefined** → WebSQL unavailable in the
+  `cast_shell` renderer → Magellan (Chain B) not reachable on this path (supersedes
+  the Magellan applicability note for cast_shell).
+- Details, lab scripts and evidence: `notes/jse-via-dmr-mitm.md`,
+  `scripts/cast-mitm-lab/`, `evidence/20261230-cast-shell-js-exec.txt`,
+  `evidence/20261230-cast-shell-probe-posts.jsonl` (serial/MAC redacted).
+- Remaining: Chrome 92 V8 n-day (CVE-2021-30563 / 30632 / 38003) port to armv7;
+  renderer sandbox check.
+
+---
+
+### F29. Renderer RCE via CVE-2022-1364 — native ARM32 code execution in `cast_shell` (2026-12-31, independent unit, fw 3.78.540761)
+
+- The frozen Chrome/92.0.4515.0 engine has the 2021 V8 n-days **patched** (CVE-2021-30598, 30599,
+  30632 triggers run clean; 38003 needs a ~268 MB string and OOMs in 256 MB RAM) but **CVE-2022-1364**
+  (TheHole leak through `Error.prepareStackTrace` + `Map` size corruption) is **not** backported and works:
+  `oob` = double array with length 1337 → raw heap words.
+- Chain: word helpers on the OOB window (`Float64Array`/`Uint32Array` views, allocation-free) →
+  deterministic heap hit (`d=95,c=90,k=70,j=64`) → `base` → `addrof` via `oa[0]=obj` → arbitrary
+  read/write by pointing `flt.elements` at `target-7` → `WasmInstanceObject` word 16 (offset 64) =
+  `jump_table_start` → slot 0 const-pool word (+8) = wasm func entry → code page is writable →
+  ARM32 shellcode `mov r7,#20; svc 0; bx lr` → call returns renderer PID (575) instead of 42.
+- Delivery notes: `cast_shell` caches the receiver page per URL (renderer crash invalidates it →
+  probe needs a self-OOM watchdog armed at script start); QUIC UDP/443 must be dropped; ambient app
+  URL `app.html?skin=…&google_cast_bg=true` is a second fresh slot; `shaka-player.compiled.js` is a
+  third channel that executed JS in page context.
+- Details/offsets: `notes/renderer-rce-cve-2022-1364.md`; probe:
+  `scripts/cast-mitm-lab/rce-1364-arm32.html`; evidence:
+  `evidence/20261231-cve-2022-1364-renderer-rce.txt`. Next: shellcode `/proc/self/status` probe,
+  then renderer sandbox escape.
+
+---
+
+### F30. Renderer sandbox — full seccomp map + escape-candidate triage (2027-01-01/02, fw 3.78.540761)
+
+- **Microphone is not available via WebRTC**: `permissions.query(microphone)` = granted, `enumerateDevices()` =
+  `audioinput` + `audiooutput`, but `getUserMedia({audio:true})` → `NotSupportedError: Not supported`;
+  `SpeechRecognition` constructor exists but `start()` ends without result. Audio capture is not wired in cast_shell.
+- **Syscall policy (ARM EABI, via shellcode)**: uid/euid/gid/egid = 1000; getpid/gettid ok;
+  `open`/`openat` (`/dev/null`, `/proc/self/exe`, `/proc/self/maps`, `/proc/self/status`) → EPERM; `readlink` → EPERM;
+  `access` → EPERM; `execve`/`socket`/`connect` → EPERM; `memfd_create`/`getrandom` → ENOSYS;
+  `mmap2` ok (returns ~0xb2e3a000), `mprotect(PROT_RWX)` → 0 (W^X not enforced), `pipe2` → 0 (fds 35,40),
+  `socketpair` → 0, `clock_gettime`/`prctl(PR_SET_NAME)` ok.
+- **Candidates for sandbox escape** (P0 2021 in-the-wild list: only two) — both unusable from stock JS here:
+  CVE-2021-30633 (IndexedDB UAF, browser process) needs raw mojo (`commit`→`put` after commit) + FileSystemAccess
+  tokens; CVE-2021-37973 (Portals UAF) needs `HTMLPortalElement` (absent). `window.Mojo` undefined,
+  `Object.keys(chrome)` = [], `navigator.usb/serial/hid` gate `requestDevice` behind a user gesture (SecurityError),
+  `showOpenFilePicker` present but gesture-gated, IDB JS gate confirmed: `put()` after `commit()` →
+  `TransactionInactiveError: The transaction has finished`.
+- **Other surfaces mapped**: `cast.__platform__` (CAF native bridge: `__queryPlatformValueStore__`, `channel`,
+  `display.getHdcpVersion`, `accessibility.*`, `metrics.*`, `canDisplayType`, `queryPlatformValue` →
+  `port-for-web-server` = 8008); message bus `ws://localhost:8008/v2/ipc` opens from the receiver page and
+  accepts CAF-style `{namespace,senderId,data}` sends but never replies (no session handshake); from LAN → 503;
+  TLS ports: 8443 = device-auth cert (`Chromecast ICA 7 (Audio Assist 2)`), 8012/10005/10101 = `Usonia us-east1 ICA`
+  mTLS, 9000/10001 not TLS.
+- **Probe methodology**: after overwriting wasm code the renderer dies after ~3–7 `wf()` calls (tier-up/GC on the
+  mutated code) → keep ≤4 syscalls per page load, retry on death; OOM watchdog at the end of a probe resets the
+  page cache; `STOP` app session + `LAUNCH` forces a fresh `app.html` fetch when the app is already running;
+  API sweeps/allocations before the exploit shift the heap and break the overlap hit — exploit always first.
+- Probes: `scripts/cast-mitm-lab/sandbox-probes/` (probe30…probe55, index in its README).
+- Verdict: full escape = building a Chrome 92 / arm32 sandbox-escape exploit from scratch (weeks–months, high risk);
+  practical alternatives: drop-in PCB (`iMike78/home-mini-v1-drop-in-pcb`) or keep the Mini as TTS/media speaker
+  behind `panel/` with an external microphone for STT.

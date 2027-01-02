@@ -1,0 +1,63 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Cast Receiver</title></head>
+<body style="background:#000;color:#fff;font-family:monospace;padding:20px">
+<pre id="out">loading</pre>
+<script>
+(function () {
+  var EP = "https://www.gstatic.com/probe-log";
+  function post(data) {
+    var body = JSON.stringify(data);
+    try {
+      var x = new XMLHttpRequest();
+      x.open("POST", EP, true);
+      x.setRequestHeader("Content-Type", "text/plain");
+      x.send(body);
+    } catch (e) {}
+    try { if (navigator.sendBeacon) navigator.sendBeacon(EP, body); } catch (e) {}
+  }
+  function show(m) { document.getElementById("out").textContent = m; }
+
+  var info = {
+    type: "probe",
+    ts: new Date().toISOString(),
+    ua: navigator.userAgent,
+    appVersion: navigator.appVersion,
+    platform: navigator.platform,
+    language: navigator.language,
+    href: location.href,
+    origin: location.origin,
+    websql: typeof window.openDatabase === "function",
+    fetch: typeof window.fetch === "function",
+    chromeKeys: (window.chrome && typeof window.chrome === "object") ? Object.keys(window.chrome) : null,
+    castKeys: (typeof chrome !== "undefined" && chrome.cast) ? Object.keys(chrome.cast) : null,
+    globals: Object.getOwnPropertyNames(window).slice(0, 400)
+  };
+  show("UA: " + navigator.userAgent);
+  post(info);
+
+  if (typeof window.openDatabase !== "function") {
+    post({ type: "websql-none" });
+    return;
+  }
+  var db = openDatabase("probe", "1.0", "probe", 1024 * 1024);
+  db.transaction(function (tx) {
+    tx.executeSql("SELECT sqlite_version()", [], function (tx, rs) {
+      var ver = rs.rows.item(0)["sqlite_version()"];
+      var parts = ver.split(".").map(Number);
+      var patched = (parts[0] > 3) || (parts[0] === 3 && parts[1] >= 26);
+      tx.executeSql("CREATE VIRTUAL TABLE IF NOT EXISTS fts_probe USING fts5(col)", [], function () {
+        post({ type: "sqlite", version: ver, fts5: true, magellan_vulnerable: !patched });
+        show("SQLite " + ver + " FTS5=yes vulnerable=" + (!patched));
+      }, function (t, err) {
+        post({ type: "sqlite", version: ver, fts5: false, err: err.message, magellan_vulnerable: !patched });
+        show("SQLite " + ver + " FTS5=no vulnerable=" + (!patched));
+      });
+    }, function (t, err) {
+      post({ type: "sqlite-error", err: err.message });
+    });
+  }, function (err) {
+    post({ type: "tx-error", err: err.message });
+  });
+})();
+</script>
+</body></html>
