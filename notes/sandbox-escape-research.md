@@ -35,7 +35,10 @@ armv7, fw 3.78.540761, uid 1000), теперь проверяем, наскол�
 | `clock_gettime` 263 | CLOCK_REALTIME | 0, время верное |
 | `prctl` 172 | PR_SET_NAME="spk" | 0 |
 | `memfd_create` 385 | "x" | **-38 ENOSYS** (ядро старое, < 3.17) |
-| `getrandom`, `pipe2`, `access`, `socketpair` | — | не успели (см. §4), тесты готовы в probe38/39/40 |
+| `access` 33 | `/etc/hostname`, F_OK | **-1 EPERM** |
+| `getrandom` 384 | buf, 8, 0 | **-38 ENOSYS** (ядро < 3.17) |
+| `pipe2` 359 | buf, 0 | **0** → fds `[35, 40]` — РАЗРЕШЁН |
+| `socketpair` 288 | AF_UNIX, SOCK_STREAM, 0, buf | **0** — РАЗРЕШЁН |
 
 Итог: это seccomp-bpf «дизайн Chromium-рендерера»: сеть/файлы/exec запрещены (EPERM), память
 выделять/делать исполняемой можно. Т.е. чисто шеллкодовый побег невозможен; векторы побега —
@@ -51,6 +54,15 @@ armv7, fw 3.78.540761, uid 1000), теперь проверяем, наскол�
 нет: `bluetooth`, `WebTransport`, `WebAssembly?`, `SharedArrayBuffer`, `openDatabase`.
 Особо интересны `navigator.usb/serial/hid` — это брокерские API Chromium (webpage → browser IPC),
 традиционный вектор для sandbox-escape (CVE вида «Use after free in Mojo / USB» для Chrome 92-100).
+
+## 3b. Брокеры usb / serial / hid (проверено `probe47.html`)
+
+* `navigator.usb.getDevices()` / `navigator.serial.getPorts()` / `navigator.hid.getDevices()` → `[]` (ничего не разрешено).
+* `requestDevice()` / `requestPort()` → **`SecurityError: Must be handling a user gesture to show a permission request`** —
+  на device-странице нет жеста пользователя, а cast_shell UI-диалога разрешений не показывает.
+* `Object.keys(window.chrome)` → `[]` (chrome.* extension API нет).
+* Обход требования жеста возможен только через патч состояния активации кадра в памяти рендерера
+  (у нас есть R/W) либо через баг в Chromium 92 — не тривиально.
 
 ## 4. Грабли методики (важно для повторения)
 
