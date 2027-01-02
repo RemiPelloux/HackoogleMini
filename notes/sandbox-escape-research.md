@@ -90,3 +90,45 @@ armv7, fw 3.78.540761, uid 1000), теперь проверяем, наскол�
 3. Поиск/портирование sandbox-escape PoC под Chrome 92.0.4515.x (Mojo UAF-класс: CVE-2021-37973,
    CVE-2021-38000/38001/38002, CVE-2021-4102 и т.п.) — требует многоэтапной работы с рендерером.
 4. Альтернатива: аппаратный путь (drop-in плата ESP32-S3, см. `roadmap.md` §5).
+
+## 6. Кандидаты на побег и почему они не стреляют с JS (сессия 2027-01-01/02)
+
+По данным Project Zero (0-days in the wild 2021) в Chrome за 2021 год было ровно **две** sandbox-escape
+дыры, обе — «после компрометации рендерера»:
+
+| CVE | Компонент | Фикс | Что нужно для триггера |
+| --- | --- | --- | --- |
+| CVE-2021-30633 | IndexedDB, браузерный процесс (UAF) | 93.0.4577.82 | сырые mojo-вызовы IDB (`commit` → `put` после commit) + FileSystemAccess-хендлы |
+| CVE-2021-37973 | Portals (UAF) | 94.0.4606.61 | `HTMLPortalElement` (Portals API) |
+
+Проверено на устройстве (зонды `probe48..probe52`):
+
+* `window.Mojo === undefined`, `Object.keys(window.chrome) === []` — **MojoJS-биндингов нет**.
+* `HTMLPortalElement === undefined`, `document.createElement("portal")` → обычный элемент (PORTAL, activate undefined) —
+  **Portals выключены** (feature flag).
+* `navigator.usb/serial/hid`: `getDevices()=[]`, `requestDevice()` → `SecurityError` (нужен user gesture).
+* `showOpenFilePicker` есть (File System Access), но без жеста не вызвать; пикера на устройстве нет.
+* JS-гейт IndexedDB подтверждён: `tx.commit(); tx.objectStore.put(...)` → `TransactionInactiveError:
+  "The transaction has finished"`, `tx.abort()` → `InvalidStateError` (Blink не даст отправить невалидную последовательность).
+
+Публичные PoC:
+* `star-sg/CVE` → `CVE-2021-30632-30633.html` — требует вручную собранных MojoJS-биндингов IndexedDB.
+* `RICSecLab/exploit-poc-public/CVE-2021-30633/{poc.html,poc.js}` — MojoJS (`mojo_bindings.js` + `indexeddb.mojom.js`),
+  триггер: `tx.ptr.commit(0)`, затем `put()` × N, снова `commit`, ещё `put()` со `sleep(0)`; в БД нужны
+  FileHandle-значения (через `showOpenFilePicker`).
+* Разбор STAR Labs: в `TransactionImpl::Put` не было проверки `IsAcceptingRequests()`; UAF — через
+  `FileSystemAccessTransferToken::Clone()` колбэк и подмену external-объекта с тем же ключом.
+
+Вывод: ни один из двух публичных триггеров не запускается на стоковом cast_shell. Единственный путь к
+CVE-2021-30633 — **слать сырые mojo-сообщения из памяти рендерера** (у нас R/W) и обойти JS-гейт Blink
+(например, подправить состояние `IDBTransaction` в памяти) + где-то взять FileSystemAccess-токен (жест!).
+
+## 7. Новые поверхности, найденные по ходу
+
+* `cast.__platform__` — нативный мост CAF-ресивера (есть только на receiver-странице):
+  `PortConnector`, `__queryPlatformValueStore__` (внутри — **`MessagePort`**!), `channel`, `display.getHdcpVersion`,
+  `accessibility.getAccessibilitySettings/...`, `metrics.*`, `canDisplayType`, `receiveMediaCapabilities`,
+  `setTouchInputSupport`, `queryPlatformValue` (deviceId/model/... → undefined).
+  Это потенциальная RPC-поверхность к платформенным сервисам cast_shell.
+* Открытые порты устройства (кроме 8008/8009): **8012, 8443 (ECDHE-RSA), 9000, 10001, 10005, 10007, 10101
+  (ECDHE-ECDSA)** — TLS/бинарные сервисы, не отвечают на HTTP; назначение пока неизвестно.
